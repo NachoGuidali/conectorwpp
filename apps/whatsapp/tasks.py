@@ -1,5 +1,4 @@
 import logging
-import random
 import requests
 from datetime import timedelta
 from celery import shared_task
@@ -100,7 +99,7 @@ def process_incoming_message(self, message_data: dict, numero_id: int = None):
             if local_url:
                 media_url = local_url
 
-        Mensaje.objects.create(
+        mensaje = Mensaje.objects.create(
             conversacion=conv,
             whatsapp_message_id=message_id,
             direccion=Mensaje.DIR_ENTRANTE,
@@ -138,11 +137,13 @@ def process_incoming_message(self, message_data: dict, numero_id: int = None):
             from apps.contacts.pipeline import avanzar_etapa_si_nuevo
             avanzar_etapa_si_nuevo(contacto)
 
-        # Reenviar a n8n si el bot está activo (con delay random anti-ban)
+        # Reenviar a n8n si el bot está activo. Se espera unos segundos: si el cliente
+        # sigue escribiendo, la tarea de su último mensaje le pasa todo junto al bot.
         if conv.bot_n8n_activo:
+            from django.conf import settings
             forward_to_n8n_task.apply_async(
-                args=[conv.pk, message_data],
-                countdown=random.randint(3, 15),
+                args=[conv.pk, mensaje.pk],
+                countdown=getattr(settings, 'N8N_AGRUPAR_SEGUNDOS', 8),
             )
 
     except Exception as exc:
@@ -151,13 +152,71 @@ def process_incoming_message(self, message_data: dict, numero_id: int = None):
 
 
 @shared_task
-def forward_to_n8n_task(conv_pk: int, message_data: dict):
-    from .models import Conversacion
-    try:
-        conv = Conversacion.objects.get(pk=conv_pk)
-    except Conversacion.DoesNotExist:
+def forward_to_n8n_task(conv_pk: int, mensaje):
+    """
+    Pasa al bot de n8n lo que escribió el cliente. `mensaje` es el pk del
+    mensaje entrante que disparó la tarea; si después llegó otro, no hace nada
+    (lo manda la tarea de ese otro), y si no, junta todos los entrantes que el
+    bot todavía no recibió y los manda como un solo mensaje.
+    """
+    from django.db import transaction
+    from .models import Conversacion, Mensaje
+
+    if isinstance(mensaje, dict):
+        # Tarea encolada antes del cambio (llevaba el message_data): se manda tal cual
+        conv = Conversacion.objects.filter(pk=conv_pk).first()
+        if conv is not None:
+            _forward_to_n8n(conv, mensaje)
         return
-    _forward_to_n8n(conv, message_data)
+
+    with transaction.atomic():
+        conv = (
+            Conversacion.objects.select_for_update(of=('self',))
+            .select_related('numero', 'agente').filter(pk=conv_pk).first()
+        )
+        if conv is None or not conv.bot_n8n_activo:
+            return
+        entrantes = Mensaje.objects.filter(conversacion=conv, direccion=Mensaje.DIR_ENTRANTE)
+        if entrantes.filter(pk__gt=mensaje).exists():
+            return  # el cliente siguió escribiendo: lo agrupa la tarea del último mensaje
+        lote = entrantes.filter(pk__lte=mensaje)
+        if conv.bot_n8n_ultimo_mensaje:
+            lote = lote.filter(pk__gt=conv.bot_n8n_ultimo_mensaje)
+        else:
+            # Conversaciones de antes del cambio: lo que escribió desde la última respuesta, hasta 2 minutos atrás
+            disparador = entrantes.filter(pk=mensaje).values_list('timestamp', flat=True).first()
+            ultima_salida = (
+                Mensaje.objects.filter(conversacion=conv, direccion=Mensaje.DIR_SALIENTE, pk__lt=mensaje)
+                .order_by('-pk').values_list('pk', flat=True).first()
+            )
+            if ultima_salida:
+                lote = lote.filter(pk__gt=ultima_salida)
+            if disparador:
+                lote = lote.filter(timestamp__gte=disparador - timedelta(minutes=2))
+        lote = list(lote.order_by('pk'))
+        if not lote:
+            return
+        Conversacion.objects.filter(pk=conv.pk).update(bot_n8n_ultimo_mensaje=lote[-1].pk)
+
+    if len(lote) > 1:
+        logger.info('Conv %s: %d mensajes agrupados para el bot', conv.pk, len(lote))
+    _forward_to_n8n(conv, _agrupar_para_n8n(conv, lote))
+
+
+def _agrupar_para_n8n(conv, lote):
+    """Une varios mensajes entrantes en uno: textos en orden, uno por línea; el tipo es el del último adjunto."""
+    from .models import Mensaje
+    textos = [m.contenido.strip() for m in lote if (m.contenido or '').strip()]
+    adjuntos = [m for m in lote if m.tipo != Mensaje.TIPO_TEXTO]
+    ultimo = lote[-1]
+    return {
+        'from_phone': conv.telefono,
+        'content': '\n'.join(textos),
+        'type': adjuntos[-1].tipo if adjuntos else Mensaje.TIPO_TEXTO,
+        'message_id': ultimo.whatsapp_message_id,
+        'timestamp': ultimo.timestamp,
+        'agrupados': len(lote),
+    }
 
 
 def _forward_to_n8n(conv, message_data: dict):
@@ -181,6 +240,7 @@ def _forward_to_n8n(conv, message_data: dict):
             else str(message_data.get('timestamp', '')),
         'vendedor': conv.agente.email if conv.agente else '',
         'origen_conversacion': conv.origen_conversacion,
+        'mensajes_agrupados': message_data.get('agrupados', 1),
         # Para que n8n pueda responder de vuelta al CRM:
         'crm_reply_url': f'{public_url}/whatsapp/api/enviar/',
         'crm_api_key': crm_api_key,

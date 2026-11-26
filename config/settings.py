@@ -111,6 +111,9 @@ WHATSAPP_WEBHOOK_TOKEN = os.environ.get('WHATSAPP_WEBHOOK_TOKEN', '')
 
 # n8n
 N8N_WEBHOOK_URL = os.environ.get('N8N_WEBHOOK_URL', '')
+# Segundos que se espera desde el último mensaje del cliente antes de pasarle al bot
+# todo lo que escribió junto (si manda varios mensajes seguidos, se unen en uno)
+N8N_AGRUPAR_SEGUNDOS = int(os.environ.get('N8N_AGRUPAR_SEGUNDOS', '8'))
 
 # Webhook de n8n a notificar cuando el asesor reactiva el bot en una conversación
 N8N_LIBERAR_ASESOR_URL = os.environ.get('N8N_LIBERAR_ASESOR_URL', '')

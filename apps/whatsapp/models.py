@@ -178,6 +178,8 @@ class Conversacion(models.Model):
     ventana_expira_at = models.DateTimeField(null=True, blank=True)
     bot_crm_activo = models.BooleanField(default=True)
     bot_n8n_activo = models.BooleanField(default=True)
+    # Último mensaje entrante ya reenviado al bot de n8n (para agrupar los que llegan seguidos)
+    bot_n8n_ultimo_mensaje = models.PositiveBigIntegerField(null=True, blank=True, editable=False)
     archivada = models.BooleanField(default=False, db_index=True)
     campana = models.ForeignKey(
         Campana,
