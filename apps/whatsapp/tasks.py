@@ -113,24 +113,23 @@ def process_incoming_message(self, message_data: dict, numero_id: int = None):
             timestamp=message_data.get('timestamp', timezone.now()),
         )
 
-        # Detectar campaña y origen por link en el primer mensaje
-        if created:
-            updates = {}
-            if message_data.get('entry_point_source') == 'click_to_chat_link':
-                updates['ingreso_por_link'] = True
-                conv.ingreso_por_link = True
+        # Detectar campaña y origen por link. No solo en el primer mensaje: si el cliente
+        # ya tenía conversación (escribió antes, le llegó una difusión) y después entra
+        # por un anuncio, la conversación existente también se etiqueta.
+        updates = {}
+        if message_data.get('entry_point_source') == 'click_to_chat_link' and not conv.ingreso_por_link:
+            updates['ingreso_por_link'] = True
+            conv.ingreso_por_link = True
 
+        if not conv.campana_id:
             from .models import Campana
-            contenido_msg = message_data.get('content', '').strip()
-            if contenido_msg:
-                for campana in Campana.objects.filter(activa=True):
-                    if campana.keyword.strip().lower() in contenido_msg.lower():
-                        updates['campana'] = campana
-                        conv.campana = campana
-                        break
+            campana = Campana.detectar(message_data.get('content', ''))
+            if campana:
+                updates['campana'] = campana
+                conv.campana = campana
 
-            if updates:
-                Conversacion.objects.filter(pk=conv.pk).update(**updates)
+        if updates:
+            Conversacion.objects.filter(pk=conv.pk).update(**updates)
 
         # Avanzar etapa del contacto de "Nuevo" a "Contactado" al primer mensaje
         if contacto:

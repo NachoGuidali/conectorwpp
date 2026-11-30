@@ -121,6 +121,20 @@ class Campana(models.Model):
     def __str__(self):
         return self.nombre
 
+    @classmethod
+    def detectar(cls, texto, campanas=None):
+        """Campaña activa cuya keyword aparece en el texto (sin distinguir mayúsculas), o None."""
+        texto = (texto or '').strip().lower()
+        if not texto:
+            return None
+        if campanas is None:
+            campanas = cls.objects.filter(activa=True)
+        for campana in campanas:
+            kw = campana.keyword.strip().lower()
+            if kw and kw in texto:
+                return campana
+        return None
+
     def whatsapp_link(self, telefono_negocio=''):
         import urllib.parse
         phone = telefono_negocio.lstrip('+').replace(' ', '')
