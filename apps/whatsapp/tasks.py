@@ -171,7 +171,7 @@ def forward_to_n8n_task(conv_pk: int, mensaje):
     with transaction.atomic():
         conv = (
             Conversacion.objects.select_for_update(of=('self',))
-            .select_related('numero', 'agente').filter(pk=conv_pk).first()
+            .select_related('numero', 'agente', 'campana').filter(pk=conv_pk).first()
         )
         if conv is None or not conv.bot_n8n_activo:
             return
@@ -238,6 +238,7 @@ def _forward_to_n8n(conv, message_data: dict):
             if hasattr(message_data.get('timestamp', ''), 'isoformat')
             else str(message_data.get('timestamp', '')),
         'vendedor': conv.agente.email if conv.agente else '',
+        'anuncio': conv.campana.nombre if conv.campana_id else '',
         'origen_conversacion': conv.origen_conversacion,
         'mensajes_agrupados': message_data.get('agrupados', 1),
         # Para que n8n pueda responder de vuelta al CRM:
@@ -270,6 +271,7 @@ def send_lead_to_crm_task(conv_pk: int):
         'nombre': conv.nombre_contacto or (c.nombre if c else ''),
         'integracion': 'conector SupReg',
         'campaign': conv.campana.nombre if conv.campana else ((c.grupo if c else '') or ''),
+        'anuncio': conv.campana.nombre if conv.campana else '',
         'vendedor': conv.agente.email if conv.agente else '',
         'email': (c.email if c else '') or '',
         'etapa': (c.etapa.nombre if c and c.etapa else '') or '',

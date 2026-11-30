@@ -55,15 +55,20 @@ def armar_payload(conv):
         'email': (c.email if c else '') or '',
         'primer_mensaje': primer,
         'motivo': 'Consulta por cobertura médica' + detalle,
-        'grupo_familiar': campos.get('grupo_familiar', ''),
-        'cantidad_personas': campos.get('cantidad_personas', ''),
+        'grupo': campos.get('grupo_familiar', ''),
+        'personas': campos.get('cantidad_personas', ''),
         'edades': campos.get('edades', ''),
         'zona': campos.get('localidad', ''),
+        'localidad': campos.get('localidad', ''),
         'obra_social': campos.get('obra_social', ''),
+        'precalificado': any(campos.get(k) for k in CAMPOS),
         'recibo_sueldo': campos.get('recibo_sueldo', ''),
         'archivo_recibo': campos.get('archivo_recibo', ''),
-        'campaign': 'RAS WhatsApp Bot',
+        'campaign': conv.campana.nombre if conv.campana_id else 'RAS WhatsApp Bot',
+        'anuncio': conv.campana.nombre if conv.campana_id else '',
         'integracion': 'N8N',
+        'origen': 'bot_whatsapp',
+        'conversation_id': conv.pk,
         'vendedor': conv.agente.email if conv.agente else '',
     }
 
@@ -87,7 +92,7 @@ class Command(BaseCommand):
                 mensajes__contenido__icontains=MARCA_NO_SOCIO,
             )
             .exclude(contacto__es_socio=True)
-            .select_related('contacto', 'agente')
+            .select_related('contacto', 'agente', 'campana')
             .prefetch_related('contacto__valores__campo')
             .distinct()
             .order_by('created_at')
