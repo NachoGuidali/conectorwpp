@@ -3,18 +3,20 @@ Asignación de agente (dueño) a contactos y conversaciones.
 
 Regla del sistema: todo contacto y toda conversación tienen un agente, y el
 agente del contacto es el mismo que el de su conversación. Las entrantes se
-autoasignan, las salientes quedan para el agente que las inicia, y solo un
-supervisor cambia el dueño.
+autoasignan repartiendo parejo por día (ver `elegir_agente`), las salientes
+quedan para el agente que las inicia, y solo un supervisor cambia el dueño.
 
 Todo cambio de agente pasa por `asignar_agente()` para mantener ambos
 sincronizados y dejar registro en el historial del contacto.
 """
 import logging
 from collections import defaultdict
+from datetime import datetime, time
 
 from django.contrib.auth import get_user_model
 from django.db import transaction
-from django.db.models import Count, Q
+from django.db.models import Count, Max, Q
+from django.utils import timezone
 
 logger = logging.getLogger('apps.whatsapp')
 
@@ -64,8 +66,30 @@ def candidatos(excluir_ids=(), solo_ids=None):
 
 
 def elegir_agente(excluir_ids=()):
+    """
+    Agente para un lead nuevo: reparto parejo por día. Entre los candidatos
+    (mismos niveles de turno / cola que `candidatos`), el que menos conversaciones
+    entrantes recibió hoy; en empate, el que hace más tiempo que no recibe una.
+    No depende de cuántas tenga abiertas: archivar rápido no da más leads.
+    """
+    from apps.whatsapp.models import Conversacion
+
     agentes = candidatos(excluir_ids)
-    return agentes[0] if agentes else None
+    if not agentes:
+        return None
+    hoy = timezone.make_aware(datetime.combine(timezone.localdate(), time.min))
+    recibidas = {
+        fila['agente']: (fila['n'], fila['ultima'])
+        for fila in Conversacion.objects.filter(
+            agente__in=agentes, origen_conversacion=Conversacion.ORIGEN_ENTRANTE, created_at__gte=hoy,
+        ).values('agente').annotate(n=Count('pk'), ultima=Max('created_at'))
+    }
+
+    def orden(agente):
+        n, ultima = recibidas.get(agente.pk, (0, None))
+        return (n, ultima or hoy, agente.pk)
+
+    return min(agentes, key=orden)
 
 
 class Repartidor:
@@ -93,7 +117,8 @@ def resolver_agente(conv=None, contacto=None, iniciador=None, repartidor=None):
     """
     A quién le corresponde un contacto/conversación, en este orden:
     1. el agente de la conversación, 2. el dueño del contacto,
-    3. el agente que la inicia (salientes), 4. el de menor carga.
+    3. el agente que la inicia (salientes), 4. reparto: el `repartidor` si se pasa
+    (importaciones, por carga), si no el que menos leads recibió hoy.
     Los usuarios inactivos no cuentan.
     """
     User = get_user_model()
