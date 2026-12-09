@@ -273,6 +273,13 @@ class Mensaje(models.Model):
     timestamp = models.DateTimeField()
     error_detalle = models.TextField(blank=True)
 
+    @property
+    def error_visible(self):
+        """Motivo del fallo para el agente (los errores viejos guardaban el texto técnico)."""
+        if self.status != self.STATUS_FALLIDO or 'for url' in self.error_detalle:
+            return ''
+        return self.error_detalle
+
     class Meta:
         verbose_name = 'Mensaje'
         verbose_name_plural = 'Mensajes'

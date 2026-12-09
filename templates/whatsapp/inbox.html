@@ -164,6 +164,7 @@
   .msg-status { display: inline-flex; align-items: center; gap: 3px; }
   .msg-status-icon { color: var(--text3); font-size: 12px; }
   .msg-status-icon.read { color: var(--blue); }
+  .msg-status-icon.failed { color: var(--red); font-weight: 600; }
 
   /* Input area */
   .chat-input-area {
@@ -650,8 +651,8 @@
           {{ msg.timestamp|date:"d/m H:i" }}
           {% if msg.enviado_por %} · {{ msg.enviado_por.get_full_name|default:msg.enviado_por.username }}{% endif %}
           {% if msg.direccion == 'out' and not msg.borrado %}
-          <span class="msg-status-icon {% if msg.status == 'read' %}read{% endif %}">
-            {% if msg.status == 'read' %}✓✓{% elif msg.status == 'delivered' %}✓✓{% elif msg.status == 'sent' %}✓{% else %}○{% endif %}
+          <span class="msg-status-icon {% if msg.status == 'read' %}read{% elif msg.status == 'failed' %}failed{% endif %}">
+            {% if msg.status == 'failed' %}⚠ No enviado{% if msg.error_visible %}: {{ msg.error_visible }}{% endif %}{% elif msg.status == 'read' %}✓✓{% elif msg.status == 'delivered' %}✓✓{% elif msg.status == 'sent' %}✓{% else %}○{% endif %}
           </span>
           <button class="msg-delete-btn" onclick="borrarMensaje({{ msg.pk }})" title="Borrar mensaje">×</button>
           {% endif %}
@@ -1394,6 +1395,16 @@ function sseUrl() {
   return sseConvHash ? `${base}&last_conv_ts=${encodeURIComponent(sseConvHash)}` : base;
 }
 
+function pintarEstado(m) {
+  const icon = document.querySelector(`.msg[data-msg-id="${m.id}"] .msg-status-icon`);
+  if (!icon) return;
+  const textos = { read: '✓✓', delivered: '✓✓', sent: '✓', failed: '⚠ No enviado' + (m.error ? ': ' + m.error : '') };
+  const texto = textos[m.status] || '○';
+  if (icon.textContent.trim() !== texto) icon.textContent = texto;
+  icon.classList.toggle('read', m.status === 'read');
+  icon.classList.toggle('failed', m.status === 'failed');
+}
+
 function connectSSE() {
   if (sseSource) sseSource.close();
   sseSource = new EventSource(sseUrl());
@@ -1411,16 +1422,22 @@ function connectSSE() {
       div.className = `msg ${msg.direccion}`;
       div.setAttribute('data-msg-id', msg.id);
       const delBtn = (msg.direccion === 'out' && !msg.borrado)
-        ? `<button class="msg-delete-btn" onclick="borrarMensaje(${msg.id})" title="Borrar mensaje">×</button>` : '';
+        ? ` <span class="msg-status-icon"></span><button class="msg-delete-btn" onclick="borrarMensaje(${msg.id})" title="Borrar mensaje">×</button>` : '';
       div.innerHTML = `
         <div class="msg-bubble">${renderContenido(msg)}</div>
         <div class="msg-time">${escHtml(msg.timestamp)}${msg.enviado_por ? ' · ' + escHtml(msg.enviado_por) : ''}${delBtn}</div>
       `;
       area.appendChild(div);
+      pintarEstado(msg);
       scrollBottom();
       // Marcar conversación como leída si está abierta
       markConvRead({{ selected_conv.pk|default:'null' }});
     } catch(e) {}
+  });
+
+  // Estado de los mensajes enviados
+  sseSource.addEventListener('msg_status', e => {
+    try { JSON.parse(e.data).forEach(pintarEstado); } catch(e) {}
   });
 
   // Lista de conversaciones actualizada

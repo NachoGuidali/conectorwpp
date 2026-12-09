@@ -292,7 +292,7 @@ class InboxView(LoginRequiredMixin, View):
                 vals = [request.POST.get(f'var_{i+1}', '') for i in range(len(plantilla.variables or []))]
                 text = plantilla.preview(vals if any(vals) else None)
                 try:
-                    from .sender import send_text_message
+                    from .sender import describir_error, send_text_message
                     result = send_text_message(conv.telefono, text, numero=conv.numero)
                     Mensaje.objects.create(
                         conversacion=conv, direccion=Mensaje.DIR_SALIENTE,
@@ -307,7 +307,8 @@ class InboxView(LoginRequiredMixin, View):
                         avanzar_etapa_si_nuevo(conv.contacto)
                     messages.success(request, 'Plantilla enviada.')
                 except Exception as e:
-                    messages.error(request, f'Error: {e}')
+                    logger.error('Error enviando plantilla a %s: %s', conv.telefono, e)
+                    messages.error(request, describir_error(e, conv.telefono))
 
         params = f'conv={conv.pk}'
         if request.POST.get('_q'):
@@ -791,10 +792,19 @@ class InboxSSEView(LoginRequiredMixin, View):
                         'media_url': m.media_url,
                         'media_filename': m.media_filename,
                         'media_mime': m.media_mime,
+                        'status': m.status, 'error': m.error_visible,
                         'timestamp': m.timestamp.strftime('%H:%M'),
                         'enviado_por': m.enviado_por.get_full_name() if m.enviado_por else '',
                     })
                     events.append(f'id: {m.pk}\nevent: message\ndata: {data}\n\n')
+
+                # Estado de los últimos enviados (✓, ✓✓, no enviado)
+                salientes = Mensaje.objects.filter(
+                    conversacion_id=conv_pk, direccion=Mensaje.DIR_SALIENTE, borrado=False,
+                ).order_by('-pk')[:20]
+                estados = [{'id': m.pk, 'status': m.status, 'error': m.error_visible} for m in salientes]
+                if estados:
+                    events.append(f'event: msg_status\ndata: {json.dumps(estados)}\n\n')
             except Exception:
                 pass
 
@@ -830,6 +840,21 @@ class InboxSSEView(LoginRequiredMixin, View):
         response['Cache-Control'] = 'no-cache'
         response['X-Accel-Buffering'] = 'no'
         return response
+
+
+def _validar_telefono_saliente(telefono):
+    """
+    (teléfono, error) para iniciar un chat. Si ya hay conversación con ese número
+    se abre igual, para poder ver el historial.
+    """
+    from apps.contacts.telefonos import error_telefono, limpiar_telefono
+    tal_cual = telefono if telefono.startswith('+') else '+' + telefono
+    if Conversacion.objects.filter(telefono=tal_cual).exists():
+        return tal_cual, ''
+    limpio = limpiar_telefono(telefono)
+    if Conversacion.objects.filter(telefono=limpio).exists():
+        return limpio, ''
+    return limpio, error_telefono(telefono)
 
 
 def _abrir_conversacion_saliente(user, telefono, nombre='', contacto=None, desarchivar=True):
@@ -899,9 +924,10 @@ class IrAConversacionView(LoginRequiredMixin, View):
     Ejemplo: /whatsapp/ir/5491133558877/
     """
     def get(self, request, telefono):
-        # Normalizar: asegurar que tenga +
-        if not telefono.startswith('+'):
-            telefono = '+' + telefono
+        telefono, error = _validar_telefono_saliente(telefono)
+        if error:
+            messages.error(request, error)
+            return redirect('whatsapp:inbox')
         conv = _abrir_conversacion_saliente(request.user, telefono)
         return _redirect_a_conversacion(request, conv)
 
@@ -925,8 +951,10 @@ class NuevaConversacionView(LoginRequiredMixin, View):
         if not contacto and not telefono:
             messages.error(request, 'Ingresá un número de teléfono.')
             return redirect('whatsapp:inbox')
-        if not telefono.startswith('+'):
-            telefono = '+' + telefono
+        telefono, error = _validar_telefono_saliente(telefono)
+        if error:
+            messages.error(request, error)
+            return redirect('whatsapp:inbox')
 
         conv = _abrir_conversacion_saliente(request.user, telefono, nombre, contacto)
         return _redirect_a_conversacion(request, conv)
@@ -1004,7 +1032,7 @@ class EnviarMediaView(LoginRequiredMixin, View):
 
     def post(self, request, pk):
         import base64
-        from .sender import send_media_message, get_mediatype
+        from .sender import describir_error, get_mediatype, numero_sin_whatsapp, send_media_message
 
         conv = get_object_or_404(Conversacion, pk=pk)
         archivo = request.FILES.get('archivo')
@@ -1063,6 +1091,8 @@ class EnviarMediaView(LoginRequiredMixin, View):
                         break
                     except Exception as exc:
                         last_exc = exc
+                        if numero_sin_whatsapp(exc):
+                            raise
                         logger.warning('Retry con formato alternativo para media...')
                 if result is not None:
                     break
@@ -1071,7 +1101,7 @@ class EnviarMediaView(LoginRequiredMixin, View):
             msg_id = result.get('id', '')
         except Exception as e:
             logger.error('Error enviando media a %s: %s', conv.telefono, e)
-            return JsonResponse({'ok': False, 'error': f'Error al enviar el archivo: {str(e)[:100]}'}, status=500)
+            return JsonResponse({'ok': False, 'error': f'No se envió el archivo. {describir_error(e, conv.telefono)}'}, status=500)
 
         # Registrar en DB
         tipo_map = {'image': Mensaje.TIPO_IMAGEN, 'video': Mensaje.TIPO_VIDEO,

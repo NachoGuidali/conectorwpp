@@ -133,7 +133,7 @@ def _release_lock(difusion_id):
 def send_difusion_task(self, difusion_id: int):
     from django.core.cache import cache
     from .models import Difusion, DifusionContacto
-    from apps.whatsapp.sender import send_text_message
+    from apps.whatsapp.sender import describir_error, send_text_message
 
     try:
         difusion = Difusion.objects.select_related('numero', 'creado_por').get(pk=difusion_id)
@@ -204,7 +204,7 @@ def send_difusion_task(self, difusion_id: int):
                 logger.error('Difusion %s: error sending to %s: %s', difusion_id, dc.telefono, e)
                 DifusionContacto.objects.filter(pk=dc.pk).update(
                     estado='failed',
-                    error=str(e)[:500],
+                    error=describir_error(e, dc.telefono)[:500],
                 )
                 Difusion.objects.filter(pk=difusion_id).update(fallidos=F('fallidos') + 1)
 

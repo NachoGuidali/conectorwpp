@@ -183,6 +183,16 @@ class ContactoDetailView(LoginRequiredMixin, View):
         })
 
 
+def _validar_telefono(telefono):
+    """(teléfono limpio, error). Un número que ya nos escribió se acepta siempre."""
+    from apps.whatsapp.models import Conversacion
+    from .telefonos import error_telefono, limpiar_telefono
+    limpio = limpiar_telefono(telefono)
+    if Conversacion.objects.filter(telefono=limpio, mensajes__direccion='in').exists():
+        return limpio, ''
+    return limpio, error_telefono(telefono)
+
+
 class ContactoCreateView(LoginRequiredMixin, View):
     template_name = 'contacts/form.html'
 
@@ -210,8 +220,10 @@ class ContactoCreateView(LoginRequiredMixin, View):
             messages.error(request, 'Nombre y teléfono son requeridos.')
             return redirect(request.get_full_path())
 
-        if not telefono.startswith('+'):
-            telefono = '+' + telefono
+        telefono, error = _validar_telefono(telefono)
+        if error:
+            messages.error(request, error)
+            return redirect(request.get_full_path())
 
         if Contacto.objects.filter(telefono=telefono).exists():
             messages.error(request, f'Ya existe un contacto con el teléfono {telefono}.')
@@ -270,8 +282,12 @@ class ContactoUpdateView(LoginRequiredMixin, View):
             messages.error(request, 'Nombre y teléfono son requeridos.')
             return redirect(request.get_full_path())
 
-        if not telefono.startswith('+'):
-            telefono = '+' + telefono
+        # Si no cambió el teléfono se deja como está, para poder editar el resto
+        if telefono != contacto.telefono:
+            telefono, error = _validar_telefono(telefono)
+            if error:
+                messages.error(request, error)
+                return redirect(request.get_full_path())
 
         dup = Contacto.objects.filter(telefono=telefono).exclude(pk=pk).first()
         if dup:
@@ -546,8 +562,10 @@ class ImportarContactosView(LoginRequiredMixin, View):
             msg += f' Agregados al grupo "{grupo_fijo}".'
         if errors:
             msg += f' {len(errors)} error(es).'
-            for e in errors[:5]:
+            for e in errors[:20]:
                 messages.warning(request, e)
+            if len(errors) > 20:
+                messages.warning(request, f'... y {len(errors) - 20} más.')
         messages.success(request, msg)
         return redirect('contacts:list')
 

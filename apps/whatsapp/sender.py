@@ -44,13 +44,43 @@ def _log_request(endpoint, method, request_body, response, duracion_ms):
         LogAPIWhatsApp.objects.create(
             endpoint=endpoint, method=method,
             request_body=json.dumps(request_body) if isinstance(request_body, dict) else str(request_body),
-            response_status=response.status_code if response else None,
-            response_body=response.text[:5000] if response else '',
+            response_status=response.status_code if response is not None else None,
+            response_body=response.text[:5000] if response is not None else '',
             duracion_ms=duracion_ms,
             exitoso=response is not None and response.status_code < 300,
         )
     except Exception:
         pass
+
+
+def numero_sin_whatsapp(exc) -> bool:
+    """True si Evolution rechazó el envío porque el número no existe en WhatsApp."""
+    response = getattr(exc, 'response', None)
+    if response is None:
+        return False
+    try:
+        detalle = response.json()['response']['message']
+    except (ValueError, KeyError, TypeError):
+        return False
+    return isinstance(detalle, list) and any(
+        isinstance(d, dict) and d.get('exists') is False for d in detalle
+    )
+
+
+def describir_error(exc, telefono: str = '') -> str:
+    """Explica un error de envío en palabras que le sirvan al agente."""
+    if numero_sin_whatsapp(exc):
+        return f'El número {telefono} no tiene WhatsApp. Revisá que esté bien cargado.'
+    if isinstance(exc, requests.Timeout):
+        return 'WhatsApp tardó demasiado en responder. Fijate si llegó antes de reenviarlo.'
+    if isinstance(exc, requests.ConnectionError):
+        return 'No se pudo conectar con el servicio de WhatsApp. Probá de nuevo en unos minutos.'
+    response = getattr(exc, 'response', None)
+    if response is not None:
+        if 'connection closed' in response.text.lower():
+            return 'El número de la empresa está desconectado de WhatsApp. Avisale a un supervisor.'
+        return f'WhatsApp rechazó el envío (error {response.status_code}).'
+    return 'No se pudo enviar por un error interno.'
 
 
 def _extract_message_id(data: dict) -> str:

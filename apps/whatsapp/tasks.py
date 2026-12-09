@@ -306,16 +306,26 @@ def liberar_asesor_n8n_task(phone: str):
 @shared_task(bind=True, max_retries=3, default_retry_delay=60)
 def send_whatsapp_message_task(self, mensaje_id: int):
     from .models import Mensaje
-    from .sender import send_text_message
+    from .sender import describir_error, numero_sin_whatsapp, send_text_message
+    msg = Mensaje.objects.select_related('conversacion__numero').get(pk=mensaje_id)
     try:
-        msg = Mensaje.objects.select_related('conversacion__numero').get(pk=mensaje_id)
         result = send_text_message(msg.conversacion.telefono, msg.contenido, numero=msg.conversacion.numero)
         Mensaje.objects.filter(pk=mensaje_id).update(
             whatsapp_message_id=result.get('id', ''),
             status=Mensaje.STATUS_ENVIADO,
+            error_detalle='',
         )
     except Exception as exc:
-        Mensaje.objects.filter(pk=mensaje_id).update(status=Mensaje.STATUS_FALLIDO, error_detalle=str(exc))
+        # Se marca fallido recién cuando no se va a reintentar: si no, el agente
+        # lo reenviaría a mano y el reintento lo duplicaría.
+        definitivo = numero_sin_whatsapp(exc) or self.request.retries >= self.max_retries
+        if definitivo:
+            Mensaje.objects.filter(pk=mensaje_id).update(
+                status=Mensaje.STATUS_FALLIDO,
+                error_detalle=describir_error(exc, msg.conversacion.telefono),
+            )
+            logger.error('Mensaje %s no enviado: %s', mensaje_id, exc)
+            return
         raise self.retry(exc=exc)
 
 

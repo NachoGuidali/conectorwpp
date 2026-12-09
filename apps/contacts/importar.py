@@ -172,6 +172,8 @@ def import_from_rows(headers, rows, col_roles, col_tipos, update_existing=True, 
     asignador: función(contacto) que asegura el dueño de cada contacto importado
     Returns: (created, updated, skipped, errors)
     """
+    from .telefonos import error_telefono
+
     created = updated = skipped = 0
     errors = []
 
@@ -226,7 +228,13 @@ def import_from_rows(headers, rows, col_roles, col_tipos, update_existing=True, 
                 skipped += 1
                 continue
 
+            original = telefono
             telefono = normalizar_telefono(telefono, agregar_prefijo_ar=agregar_prefijo_ar)
+            error = error_telefono(telefono if agregar_prefijo_ar else original)
+            # Si el contacto ya existe con ese número, se actualiza igual
+            if error and not Contacto.objects.filter(telefono=telefono).exists():
+                errors.append(f'Fila {row_num} ({nombre}) no se importó: {error}')
+                continue
 
             defaults = {'nombre': nombre}
             if email_idx is not None and email_idx < len(row):
