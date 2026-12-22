@@ -547,7 +547,7 @@
                 style="{% if conv.mensajes_no_leidos == 0 %}display:none;{% endif %}">
             {{ conv.mensajes_no_leidos }}
           </span>
-          {% if not conv.agente %}<span class="conv-no-agent" title="Sin agente asignado"></span>{% endif %}
+          {% if not conv.agente %}<span class="conv-no-agent" title="{% if conv.grupo_en_espera_id %}En espera del grupo: nadie en turno{% else %}Sin agente asignado{% endif %}"></span>{% endif %}
         </div>
       </a>
       {% endwith %}

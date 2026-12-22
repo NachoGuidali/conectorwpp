@@ -24,5 +24,10 @@ def _setup_periodic_tasks(sender, **kwargs):
             name='asignar_conversaciones_sin_agente',
             defaults={'task': 'apps.whatsapp.tasks.asignar_conversaciones_sin_agente', 'interval': schedule_10m, 'enabled': True},
         )
+        schedule_1m, _ = IntervalSchedule.objects.get_or_create(every=1, period=IntervalSchedule.MINUTES)
+        PeriodicTask.objects.get_or_create(
+            name='asignar_conversaciones_en_espera',
+            defaults={'task': 'apps.whatsapp.tasks.asignar_conversaciones_en_espera', 'interval': schedule_1m, 'enabled': True},
+        )
     except Exception:
         pass

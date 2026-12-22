@@ -9,6 +9,17 @@ def agente_entra_en_turno(sender, request, user, **kwargs):
     if user.rol == user.ROL_AGENTE:
         user.en_turno = True
         user.save(update_fields=['en_turno'])
+        asignar_espera_seguro()
+
+
+def asignar_espera_seguro():
+    """Si había conversaciones esperando a alguien del grupo, asignarlas ya."""
+    import logging
+    try:
+        from apps.whatsapp.derivacion import asignar_en_espera
+        asignar_en_espera()
+    except Exception as e:
+        logging.getLogger('apps.whatsapp').warning('Error asignando conversaciones en espera: %s', e)
 
 
 @receiver(user_logged_out)

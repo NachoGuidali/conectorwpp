@@ -309,7 +309,7 @@
     <div class="conv-row">
       <div style="flex:1; min-width:0;">
         <div class="conv-name">{{ conv.get_display_name }}</div>
-        <div class="conv-tel">{{ conv.telefono }}</div>
+        <div class="conv-tel">{{ conv.telefono }}{% if conv.grupo_en_espera %} · En espera de {{ conv.grupo_en_espera.nombre }} (nadie en turno) desde {{ conv.en_espera_desde|date:"d/m H:i" }}{% endif %}</div>
       </div>
       {% if conv.ultimo_mensaje_at %}
       <span class="conv-time">{{ conv.ultimo_mensaje_at|date:"d/m H:i" }}</span>

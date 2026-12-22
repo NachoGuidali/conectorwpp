@@ -4,7 +4,46 @@ from django.http import JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.views import View
 
-from .models import User
+from .models import HorarioAgente, User
+
+
+def _horario_form(user=None):
+    """Filas del editor de horario: una por día, con la franja cargada si hay."""
+    cargados = {h.dia: h for h in user.horarios.all()} if user else {}
+    filas = []
+    for dia, nombre in HorarioAgente.DIAS:
+        h = cargados.get(dia)
+        filas.append({
+            'dia': dia, 'nombre': nombre, 'activo': h is not None,
+            'desde': h.desde.strftime('%H:%M') if h else '08:00',
+            'hasta': h.hasta.strftime('%H:%M') if h else '17:00',
+        })
+    return filas
+
+
+def _leer_horario(post):
+    """Lee el editor de horario del POST. Devuelve (franjas, error)."""
+    from datetime import time
+    franjas = []
+    for dia, nombre in HorarioAgente.DIAS:
+        if post.get(f'h_{dia}_on') != 'on':
+            continue
+        try:
+            desde = time.fromisoformat(post.get(f'h_{dia}_desde', ''))
+            hasta = time.fromisoformat(post.get(f'h_{dia}_hasta', ''))
+        except ValueError:
+            return None, f'Horario del {nombre.lower()}: hora inválida.'
+        if desde >= hasta:
+            return None, f'Horario del {nombre.lower()}: "desde" tiene que ser antes que "hasta".'
+        franjas.append((dia, desde, hasta))
+    return franjas, None
+
+
+def _guardar_horario(user, franjas):
+    user.horarios.all().delete()
+    HorarioAgente.objects.bulk_create(
+        HorarioAgente(usuario=user, dia=d, desde=a, hasta=b) for d, a, b in franjas
+    )
 
 
 class AdminRequiredMixin(LoginRequiredMixin):
@@ -19,7 +58,9 @@ class UserListView(AdminRequiredMixin, View):
     template_name = 'users/list.html'
 
     def get(self, request):
-        users = User.objects.all().order_by('rol', 'username')
+        users = list(User.objects.all().order_by('rol', 'username').prefetch_related('horarios'))
+        for u in users:
+            u.turno_ahora = u.esta_en_turno()
         return render(request, self.template_name, {'users': users})
 
 
@@ -33,6 +74,7 @@ class UserCreateView(AdminRequiredMixin, View):
             'rol_choices': User.ROL_CHOICES, 'data': data,
             'numeros': NumeroWhatsApp.objects.filter(activo=True).order_by('orden', 'nombre'),
             'numeros_asignados': [],
+            'horario': _horario_form(),
         })
 
     def post(self, request):
@@ -44,6 +86,11 @@ class UserCreateView(AdminRequiredMixin, View):
         telefono = request.POST.get('telefono', '').strip()
         password = request.POST.get('password', '').strip()
         recibe_asignaciones = request.POST.get('recibe_asignaciones') == 'on'
+
+        franjas, error_horario = _leer_horario(request.POST)
+        if error_horario:
+            messages.error(request, error_horario)
+            return redirect('users:create')
 
         if not username or not password:
             messages.error(request, 'Usuario y contraseña son requeridos.')
@@ -62,6 +109,7 @@ class UserCreateView(AdminRequiredMixin, View):
         if numeros_ids:
             from apps.whatsapp.models import NumeroWhatsApp
             user.numeros.set(NumeroWhatsApp.objects.filter(pk__in=numeros_ids))
+        _guardar_horario(user, franjas)
         messages.success(request, f'Usuario {user.username} creado.')
         return redirect('users:list')
 
@@ -84,10 +132,15 @@ class UserUpdateView(AdminRequiredMixin, View):
             'obj': user, 'rol_choices': User.ROL_CHOICES, 'data': data,
             'numeros': NumeroWhatsApp.objects.filter(activo=True).order_by('orden', 'nombre'),
             'numeros_asignados': list(user.numeros.values_list('pk', flat=True)),
+            'horario': _horario_form(user),
         })
 
     def post(self, request, pk):
         user = get_object_or_404(User, pk=pk)
+        franjas, error_horario = _leer_horario(request.POST)
+        if error_horario:
+            messages.error(request, error_horario)
+            return redirect('users:update', pk=pk)
         user.email = request.POST.get('email', '').strip()
         user.first_name = request.POST.get('first_name', '').strip()
         user.last_name = request.POST.get('last_name', '').strip()
@@ -101,6 +154,7 @@ class UserUpdateView(AdminRequiredMixin, View):
         numeros_ids = request.POST.getlist('numeros')
         from apps.whatsapp.models import NumeroWhatsApp
         user.numeros.set(NumeroWhatsApp.objects.filter(pk__in=numeros_ids))
+        _guardar_horario(user, franjas)
         messages.success(request, 'Usuario actualizado.')
         return redirect('users:list')
 
@@ -111,6 +165,9 @@ class TurnoToggleView(LoginRequiredMixin, View):
         user = request.user
         user.en_turno = not user.en_turno
         user.save(update_fields=['en_turno'])
+        if user.en_turno:
+            from .signals import asignar_espera_seguro
+            asignar_espera_seguro()
         return JsonResponse({'ok': True, 'en_turno': user.en_turno})
 
 

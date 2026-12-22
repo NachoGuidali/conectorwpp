@@ -96,11 +96,26 @@ class GrupoAgentes(models.Model):
     def __str__(self):
         return self.nombre
 
-    def agente_aleatorio(self):
-        """Devuelve un agente activo del grupo al azar, o None si el grupo está vacío."""
+    def agentes_en_turno(self, ahora=None):
+        """Agentes del grupo disponibles ahora (activos, sin pausa y dentro de su horario)."""
+        agentes = self.agentes.filter(is_active=True).prefetch_related('horarios')
+        return [a for a in agentes if a.esta_en_turno(ahora)]
+
+    def agente_en_turno(self, ahora=None):
+        """
+        El agente en turno con menos conversaciones abiertas (empate: al azar),
+        o None si no hay nadie del grupo en turno.
+        """
         import random
-        agentes = list(self.agentes.filter(is_active=True))
-        return random.choice(agentes) if agentes else None
+        from django.db.models import Count
+        disponibles = self.agentes_en_turno(ahora)
+        if not disponibles:
+            return None
+        cargas = dict(
+            Conversacion.objects.filter(agente__in=disponibles, archivada=False)
+            .values('agente').annotate(n=Count('pk')).values_list('agente', 'n')
+        )
+        return min(disponibles, key=lambda a: (cargas.get(a.pk, 0), random.random()))
 
 
 class Campana(models.Model):
@@ -195,6 +210,16 @@ class Conversacion(models.Model):
     # Último mensaje entrante ya reenviado al bot de n8n (para agrupar los que llegan seguidos)
     bot_n8n_ultimo_mensaje = models.PositiveBigIntegerField(null=True, blank=True, editable=False)
     archivada = models.BooleanField(default=False, db_index=True)
+    # Derivada a un grupo cuando no había nadie en turno: queda sin agente hasta
+    # que entre alguien del grupo (ver apps/whatsapp/derivacion.py)
+    grupo_en_espera = models.ForeignKey(
+        GrupoAgentes,
+        null=True, blank=True,
+        on_delete=models.SET_NULL,
+        related_name='conversaciones_en_espera',
+        verbose_name='En espera del grupo',
+    )
+    en_espera_desde = models.DateTimeField(null=True, blank=True)
     campana = models.ForeignKey(
         Campana,
         null=True, blank=True,

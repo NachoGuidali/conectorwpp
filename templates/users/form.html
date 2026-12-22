@@ -35,6 +35,11 @@
   .btn-green { background: var(--green); color: #000; }
   .btn-outline { background: transparent; border: 1px solid var(--border); color: var(--text2); }
   .btn:hover { opacity: .85; }
+  .horario { display: flex; flex-direction: column; gap: 6px; margin-top: 4px; }
+  .horario-fila { display: grid; grid-template-columns: 120px 1fr 1fr; gap: 8px; align-items: center; }
+  .horario-fila label { margin: 0; display: flex; align-items: center; gap: 8px; cursor: pointer; font-weight: 400; color: var(--text); }
+  .horario-fila input[type=time] { padding: 6px 8px; }
+  .horario-fila input[type=time]:disabled { opacity: .35; }
 </style>
 {% endblock %}
 
@@ -86,6 +91,21 @@
           Recibe asignaciones automáticas de conversaciones entrantes
         </label>
         <div class="hint">Desactivar si este agente solo va a hacer conversaciones salientes y no debe recibir conversaciones nuevas automáticamente.</div>
+      </div>
+      <div class="form-group">
+        <label>Horario de trabajo</label>
+        <div class="horario">
+          {% for f in horario %}
+          <div class="horario-fila">
+            <label><input type="checkbox" name="h_{{ f.dia }}_on" style="width:auto;" {% if f.activo %}checked{% endif %}
+              onchange="this.closest('.horario-fila').querySelectorAll('input[type=time]').forEach(i => i.disabled = !this.checked)">
+              {{ f.nombre }}</label>
+            <input type="time" name="h_{{ f.dia }}_desde" value="{{ f.desde }}" {% if not f.activo %}disabled{% endif %}>
+            <input type="time" name="h_{{ f.dia }}_hasta" value="{{ f.hasta }}" {% if not f.activo %}disabled{% endif %}>
+          </div>
+          {% endfor %}
+        </div>
+        <div class="hint">Cuando el bot deriva a un grupo, solo le asigna a quien esté dentro de su horario (y no haya cerrado sesión ni pausado el turno). Sin ningún día marcado no hay restricción de horario.</div>
       </div>
       {% if numeros %}
       <div class="form-group">

@@ -68,6 +68,7 @@
         <th>Email</th>
         <th>Rol</th>
         <th>Estado</th>
+        <th>Turno ahora</th>
         <th>Acciones</th>
       </tr>
     </thead>
@@ -88,6 +89,12 @@
           {% endif %}
         </td>
         <td>
+          {% if u.is_active %}
+            {% if u.turno_ahora %}<span class="pill pill-agente">En turno</span>{% else %}<span class="pill pill-inactive">Fuera</span>{% endif %}
+            {% if u.horarios.all %}<div style="font-size:11px; color:var(--text3); margin-top:3px;">{% for h in u.horarios.all %}{{ h.get_dia_display|slice:":3" }} {{ h.desde|time:"H:i" }}–{{ h.hasta|time:"H:i" }}{% if not forloop.last %} · {% endif %}{% endfor %}</div>{% endif %}
+          {% else %}—{% endif %}
+        </td>
+        <td>
           <div class="actions">
             <a href="{% url 'users:update' u.pk %}" class="btn-sm">Editar</a>
             {% if u != request.user %}
@@ -99,7 +106,7 @@
         </td>
       </tr>
       {% empty %}
-      <tr><td colspan="6" style="text-align:center; color: var(--text3); padding: 40px;">No hay usuarios.</td></tr>
+      <tr><td colspan="7" style="text-align:center; color: var(--text3); padding: 40px;">No hay usuarios.</td></tr>
       {% endfor %}
     </tbody>
   </table>

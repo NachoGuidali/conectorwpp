@@ -378,7 +378,7 @@ class DashboardSupervisorView(LoginRequiredMixin, View):
 
         sin_asignar = Conversacion.objects.filter(
             agente__isnull=True, archivada=False
-        ).order_by('-ultimo_mensaje_at')[:20]
+        ).select_related('grupo_en_espera').order_by('-ultimo_mensaje_at')[:20]
 
         sin_contacto = conv_base.filter(
             contacto__isnull=True
@@ -1912,17 +1912,14 @@ class APIReasignarView(View):
         if not conv:
             return JsonResponse({'ok': False, 'error': 'Conversación no encontrada'}, status=404)
 
-        agente = grupo.agente_aleatorio()
-        if not agente:
+        if not grupo.agentes.filter(is_active=True).exists():
             return JsonResponse({'ok': False, 'error': f'El grupo "{grupo_nombre}" no tiene agentes activos'}, status=400)
 
+        # Va a alguien del grupo que esté en turno; si no hay nadie, queda en espera
+        # del grupo y se asigna sola cuando alguien entra en turno.
+        from .derivacion import derivar_a_grupo
         mantener_bot = bool(data.get('mantener_bot_activo', False))
-        Conversacion.objects.filter(pk=conv.pk).update(
-            agente=agente,
-            estado=Conversacion.ESTADO_ABIERTA,
-            **({} if mantener_bot else {'bot_n8n_activo': False}),
-        )
-        logger.info('Conversación %s reasignada al grupo "%s" → agente %s (bot_activo=%s)', conv.pk, grupo_nombre, agente.username, mantener_bot)
+        agente = derivar_a_grupo(conv, grupo, extra={} if mantener_bot else {'bot_n8n_activo': False})
 
         # Marcar el contacto como socio y moverlo a la etapa "Soy socio" si existe
         conv.refresh_from_db()
@@ -1944,7 +1941,8 @@ class APIReasignarView(View):
             'ok': True,
             'conversation_id': conv.pk,
             'grupo': grupo.nombre,
-            'agente_asignado': agente.username,
+            'agente_asignado': agente.username if agente else None,
+            'en_espera': agente is None,
         })
 
 
@@ -1984,13 +1982,27 @@ class APIReasignarManualView(LoginRequiredMixin, View):
                 grupo = GrupoAgentes.objects.get(nombre__iexact=grupo_nombre)
             except GrupoAgentes.DoesNotExist:
                 return JsonResponse({'ok': False, 'error': f'Grupo "{grupo_nombre}" no encontrado'}, status=404)
-            agente = grupo.agente_aleatorio()
-            if not agente:
+            if not grupo.agentes.filter(is_active=True).exists():
                 return JsonResponse({'ok': False, 'error': f'El grupo "{grupo_nombre}" no tiene agentes activos'}, status=400)
+            from .derivacion import derivar_a_grupo
+            agente = derivar_a_grupo(conv, grupo)
+            logger.info('Conv %s derivada manualmente por %s al grupo "%s"', conv.pk, request.user.username, grupo.nombre)
+            if agente is None:
+                return JsonResponse({
+                    'ok': True, 'agente_id': None, 'en_espera': True,
+                    'agente_nombre': f'En espera: {grupo.nombre} (nadie en turno)',
+                })
+            return JsonResponse({
+                'ok': True,
+                'agente_id': agente.pk,
+                'agente_nombre': agente.get_full_name() or agente.username,
+            })
         else:
             return JsonResponse({'ok': False, 'error': 'Falta agente_id o grupo'}, status=400)
 
-        Conversacion.objects.filter(pk=conv.pk).update(agente=agente, estado=Conversacion.ESTADO_ABIERTA)
+        Conversacion.objects.filter(pk=conv.pk).update(
+            agente=agente, estado=Conversacion.ESTADO_ABIERTA, grupo_en_espera=None, en_espera_desde=None,
+        )
         logger.info('Conv %s reasignada manualmente por %s → agente %s', conv.pk, request.user.username, agente.username)
         return JsonResponse({
             'ok': True,

@@ -153,8 +153,14 @@ def asignar_agente(agente, conv=None, contacto=None, usuario=None):
     if conv is not None:
         filtro |= Q(pk=conv.pk)
         conv.agente = agente
+        if conv.grupo_en_espera_id:
+            # Asignación explícita: sale de la espera del grupo
+            Conversacion.objects.filter(pk=conv.pk).update(grupo_en_espera=None, en_espera_desde=None)
+            conv.grupo_en_espera = None
+            conv.en_espera_desde = None
     if contacto is not None:
-        filtro |= Q(contacto=contacto)
+        # Las otras conversaciones del contacto que están en espera de un grupo no se tocan
+        filtro |= Q(contacto=contacto, grupo_en_espera__isnull=True)
     Conversacion.objects.filter(filtro).exclude(agente=agente).update(agente=agente)
 
     if contacto is not None and contacto.agente_id != agente.pk:
@@ -174,6 +180,9 @@ def asegurar_agente(conv=None, contacto=None, iniciador=None, repartidor=None):
     Devuelve el agente, o None si no hay ningún agente activo en el sistema
     (la tarea periódica `asignar_conversaciones_sin_agente` lo reintenta).
     """
+    if conv is not None and conv.grupo_en_espera_id:
+        # Derivada a un grupo sin nadie en turno: la asigna la cola, no el dueño del contacto
+        return None
     if contacto is None and conv is not None and conv.contacto_id:
         contacto = conv.contacto
     agente = resolver_agente(conv, contacto, iniciador, repartidor)

@@ -241,6 +241,8 @@ def _forward_to_n8n(conv, message_data: dict):
         'anuncio': conv.campana.nombre if conv.campana_id else '',
         'origen_conversacion': conv.origen_conversacion,
         'mensajes_agrupados': message_data.get('agrupados', 1),
+        # {grupo: hay alguien en turno}: el bot avisa "fuera de horario" si no hay nadie
+        'grupos_disponibles': _grupos_disponibles_seguro(),
         # Para que n8n pueda responder de vuelta al CRM:
         'crm_reply_url': f'{public_url}/whatsapp/api/enviar/',
         'crm_api_key': crm_api_key,
@@ -329,6 +331,22 @@ def send_whatsapp_message_task(self, mensaje_id: int):
         raise self.retry(exc=exc)
 
 
+def _grupos_disponibles_seguro():
+    try:
+        from .derivacion import grupos_disponibles
+        return grupos_disponibles()
+    except Exception as e:
+        logger.warning('No se pudo calcular la disponibilidad de grupos: %s', e)
+        return {}
+
+
+@shared_task
+def asignar_conversaciones_en_espera():
+    """Asigna las conversaciones derivadas a un grupo sin nadie en turno, cuando alguien entra."""
+    from .derivacion import asignar_en_espera
+    asignar_en_espera()
+
+
 @shared_task
 def expire_24h_windows():
     from .models import Conversacion
@@ -346,7 +364,7 @@ def asignar_conversaciones_sin_agente():
     from apps.contacts.asignacion import asegurar_agente
     from .models import Conversacion
     pendientes = list(
-        Conversacion.objects.filter(agente__isnull=True, archivada=False)
+        Conversacion.objects.filter(agente__isnull=True, archivada=False, grupo_en_espera__isnull=True)
         .select_related('contacto__agente')
     )
     asignadas = sum(1 for conv in pendientes if asegurar_agente(conv=conv))
